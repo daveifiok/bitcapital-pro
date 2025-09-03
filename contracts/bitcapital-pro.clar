@@ -317,3 +317,30 @@
 (define-read-only (get-asset-price (asset (string-ascii 3)))
   (map-get? asset-prices { asset: asset })
 )
+
+;; Get protocol statistics
+(define-read-only (get-protocol-stats)
+  {
+    total-value-locked: (var-get total-value-locked),
+    total-loans: (- (var-get next-loan-id) u1),
+    min-collateral-ratio: (var-get min-collateral-ratio),
+    liquidation-threshold: (var-get liquidation-threshold),
+    base-interest-rate: (var-get base-interest-rate),
+    protocol-initialized: (var-get protocol-initialized),
+  }
+)
+
+;; Get supported assets
+(define-read-only (get-supported-assets)
+  SUPPORTED_ASSETS
+)
+
+;; Calculate loan health (collateral ratio)
+(define-read-only (get-loan-health (loan-id uint))
+  (match (map-get? loans { loan-id: loan-id })
+    loan-data (ok (calculate-collateral-ratio (get collateral-asset loan-data)
+      (get collateral-amount loan-data) (get loan-amount loan-data)
+    ))
+    ERR_LOAN_NOT_FOUND
+  )
+)
