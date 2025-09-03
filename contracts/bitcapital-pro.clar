@@ -166,3 +166,154 @@
     (ok true)
   )
 )
+
+;; Update collateral ratio
+(define-public (set-collateral-ratio (new-ratio uint))
+  (begin
+    (asserts! (is-eq tx-sender CONTRACT_OWNER) ERR_NOT_AUTHORIZED)
+    (asserts! (>= new-ratio u110) ERR_INVALID_AMOUNT)
+    (var-set min-collateral-ratio new-ratio)
+    (ok true)
+  )
+)
+
+;; Update liquidation threshold
+(define-public (set-liquidation-threshold (new-threshold uint))
+  (begin
+    (asserts! (is-eq tx-sender CONTRACT_OWNER) ERR_NOT_AUTHORIZED)
+    (asserts! (>= new-threshold u105) ERR_INVALID_AMOUNT)
+    (var-set liquidation-threshold new-threshold)
+    (ok true)
+  )
+)
+
+;; CORE LENDING FUNCTIONS
+
+;; Create a new loan
+(define-public (create-loan
+    (collateral-asset (string-ascii 3))
+    (collateral-amount uint)
+    (loan-amount uint)
+  )
+  (let (
+      (loan-id (var-get next-loan-id))
+      (current-ratio (calculate-collateral-ratio collateral-asset collateral-amount loan-amount))
+    )
+    (begin
+      (asserts! (var-get protocol-initialized) ERR_NOT_INITIALIZED)
+      (asserts! (is-supported-asset collateral-asset) ERR_UNSUPPORTED_ASSET)
+      (asserts! (> collateral-amount u0) ERR_INVALID_AMOUNT)
+      (asserts! (> loan-amount u0) ERR_INVALID_AMOUNT)
+      (asserts! (>= current-ratio (var-get min-collateral-ratio))
+        ERR_INSUFFICIENT_COLLATERAL
+      )
+
+      ;; Create loan record
+      (map-set loans { loan-id: loan-id } {
+        borrower: tx-sender,
+        collateral-asset: collateral-asset,
+        collateral-amount: collateral-amount,
+        loan-amount: loan-amount,
+        interest-rate: (var-get base-interest-rate),
+        creation-height: stacks-block-height,
+        last-update-height: stacks-block-height,
+        status: "active",
+      })
+
+      ;; Update user loan tracking
+      (match (map-get? user-loans { borrower: tx-sender })
+        existing-loans (map-set user-loans { borrower: tx-sender } { loan-ids: (unwrap! (as-max-len? (append (get loan-ids existing-loans) loan-id) u20)
+          ERR_INVALID_AMOUNT
+        ) }
+        )
+        (map-set user-loans { borrower: tx-sender } { loan-ids: (list loan-id) })
+      )
+
+      ;; Update protocol state
+      (var-set next-loan-id (+ loan-id u1))
+      (var-set total-value-locked
+        (+ (var-get total-value-locked) collateral-amount)
+      )
+
+      (ok loan-id)
+    )
+  )
+)
+
+;; Repay loan and release collateral
+(define-public (repay-loan (loan-id uint))
+  (let (
+      (loan-data (unwrap! (map-get? loans { loan-id: loan-id }) ERR_LOAN_NOT_FOUND))
+      (blocks-elapsed (- stacks-block-height (get last-update-height loan-data)))
+      (interest-owed (calculate-interest (get loan-amount loan-data)
+        (get interest-rate loan-data) blocks-elapsed
+      ))
+      (total-repayment (+ (get loan-amount loan-data) interest-owed))
+    )
+    (begin
+      (asserts! (is-valid-loan-id loan-id) ERR_INVALID_LOAN_ID)
+      (asserts! (is-eq (get borrower loan-data) tx-sender) ERR_NOT_AUTHORIZED)
+      (asserts! (is-eq (get status loan-data) "active") ERR_LOAN_NOT_ACTIVE)
+
+      ;; Mark loan as repaid
+      (map-set loans { loan-id: loan-id }
+        (merge loan-data {
+          status: "repaid",
+          last-update-height: stacks-block-height,
+        })
+      )
+
+      ;; Update total value locked
+      (var-set total-value-locked
+        (- (var-get total-value-locked) (get collateral-amount loan-data))
+      )
+
+      (ok total-repayment)
+    )
+  )
+)
+
+;; Liquidate undercollateralized loan
+(define-public (liquidate-loan (loan-id uint))
+  (let (
+      (loan-data (unwrap! (map-get? loans { loan-id: loan-id }) ERR_LOAN_NOT_FOUND))
+      (current-ratio (calculate-collateral-ratio (get collateral-asset loan-data)
+        (get collateral-amount loan-data) (get loan-amount loan-data)
+      ))
+    )
+    (begin
+      (asserts! (is-valid-loan-id loan-id) ERR_INVALID_LOAN_ID)
+      (asserts! (is-eq (get status loan-data) "active") ERR_LOAN_NOT_ACTIVE)
+      (asserts! (<= current-ratio (var-get liquidation-threshold))
+        ERR_LIQUIDATION_REQUIRED
+      )
+
+      ;; Mark loan as liquidated
+      (map-set loans { loan-id: loan-id }
+        (merge loan-data {
+          status: "liquidated",
+          last-update-height: stacks-block-height,
+        })
+      )
+
+      (ok true)
+    )
+  )
+)
+
+;; READ-ONLY FUNCTIONS
+
+;; Get loan details
+(define-read-only (get-loan (loan-id uint))
+  (map-get? loans { loan-id: loan-id })
+)
+
+;; Get user's loans
+(define-read-only (get-user-loans (user principal))
+  (map-get? user-loans { borrower: user })
+)
+
+;; Get asset price
+(define-read-only (get-asset-price (asset (string-ascii 3)))
+  (map-get? asset-prices { asset: asset })
+)
