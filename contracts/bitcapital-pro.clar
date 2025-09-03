@@ -76,3 +76,93 @@
   { borrower: principal }
   { loan-ids: (list 20 uint) }
 )
+
+;; Asset price oracle
+(define-map asset-prices
+  { asset: (string-ascii 3) }
+  {
+    price: uint,
+    last-updated: uint,
+  }
+)
+
+;; UTILITY FUNCTIONS
+
+;; Calculate USD value of collateral
+(define-private (get-collateral-value
+    (asset (string-ascii 3))
+    (amount uint)
+  )
+  (match (map-get? asset-prices { asset: asset })
+    price-data (* amount (get price price-data))
+    u0
+  )
+)
+
+;; Calculate collateral ratio (collateral-value / loan-amount * 100)
+(define-private (calculate-collateral-ratio
+    (collateral-asset (string-ascii 3))
+    (collateral-amount uint)
+    (loan-amount uint)
+  )
+  (let ((collateral-value (get-collateral-value collateral-asset collateral-amount)))
+    (if (> loan-amount u0)
+      (/ (* collateral-value u100) loan-amount)
+      u0
+    )
+  )
+)
+
+;; Calculate accrued interest
+(define-private (calculate-interest
+    (principal uint)
+    (rate uint)
+    (blocks uint)
+  )
+  (let (
+      (daily-rate (/ rate u365))
+      (block-rate (/ daily-rate u144))
+    )
+    ;; ~144 blocks per day
+    (/ (* (* principal block-rate) blocks) u100)
+  )
+)
+
+;; Validate loan ID
+(define-private (is-valid-loan-id (loan-id uint))
+  (and (> loan-id u0) (< loan-id (var-get next-loan-id)))
+)
+
+;; Check if asset is supported
+(define-private (is-supported-asset (asset (string-ascii 3)))
+  (is-some (index-of SUPPORTED_ASSETS asset))
+)
+
+;; ADMINISTRATIVE FUNCTIONS
+
+;; Initialize the protocol
+(define-public (initialize-protocol)
+  (begin
+    (asserts! (is-eq tx-sender CONTRACT_OWNER) ERR_NOT_AUTHORIZED)
+    (asserts! (not (var-get protocol-initialized)) ERR_ALREADY_INITIALIZED)
+    (var-set protocol-initialized true)
+    (ok true)
+  )
+)
+
+;; Update asset price (oracle function)
+(define-public (update-asset-price
+    (asset (string-ascii 3))
+    (price uint)
+  )
+  (begin
+    (asserts! (is-eq tx-sender CONTRACT_OWNER) ERR_NOT_AUTHORIZED)
+    (asserts! (is-supported-asset asset) ERR_UNSUPPORTED_ASSET)
+    (asserts! (> price u0) ERR_INVALID_PRICE)
+    (map-set asset-prices { asset: asset } {
+      price: price,
+      last-updated: stacks-block-height,
+    })
+    (ok true)
+  )
+)
